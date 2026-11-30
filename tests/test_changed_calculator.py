@@ -1,4 +1,4 @@
-"""Rework rate, churn and lines throughput on a small repository with known answers."""
+"""Changed, churn and lines throughput on a small repository with known answers."""
 
 import os
 import subprocess
@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from git_calculator.calculators.rework_calculator import (
+from git_calculator.calculators.changed_calculator import (
     load_changes,
     release_times,
     tier_for_hours,
@@ -65,15 +65,15 @@ def repo():
     subprocess.run(["rm", "-rf", d])
 
 
-def test_lines_and_rework_rate(repo):
+def test_lines_and_changed(repo):
     rows = {r["week"]: r for r in weekly_metrics(load_changes(repo))}
     jan1 = rows["2024-01-01"]
     assert jan1["changes"] == 2                      # the bot change is left out
     assert (jan1["lines_added"], jan1["lines_deleted"]) == (12, 2)
-    assert jan1["rework_rate"] == pytest.approx(100 * 2 / 14)   # c2 replaced 2 existing lines of 14 changed
+    assert jan1["changed"] == pytest.approx(100 * 2 / 14)   # c2 replaced 2 existing lines of 14 changed
     jan15 = rows["2024-01-15"]
     assert (jan15["lines_added"], jan15["lines_deleted"]) == (5, 3)  # README.md skipped
-    assert jan15["rework_rate"] == pytest.approx(100 * 3 / 8)
+    assert jan15["changed"] == pytest.approx(100 * 3 / 8)
 
 
 def test_churn_counts_rewrites_of_recent_code(repo):
@@ -82,15 +82,15 @@ def test_churn_counts_rewrites_of_recent_code(repo):
     assert rows["2024-01-01"]["churn"] == pytest.approx(100 * 2 / 14)
     # c3 deleted 3 lines c1 wrote 15 days earlier: 3 of the 8 lines changed that week.
     assert rows["2024-01-15"]["churn"] == pytest.approx(100 * 3 / 8)
-    # Churn is part of rework rate, never more.
-    assert all(r["churn"] <= r["rework_rate"] for r in rows.values() if r["churn"] is not None)
+    # Churn is part of Changed, never more.
+    assert all(r["churn"] <= r["changed"] for r in rows.values() if r["churn"] is not None)
 
 
 def test_churn_window_limits_what_counts_as_recent(repo):
     rows = {r["week"]: r for r in weekly_metrics(load_changes(repo), window_days=7)}
-    # With a 7-day window, c1's lines were 15 days old when c3 deleted them: rework, but not churn.
+    # With a 7-day window, c1's lines were 15 days old when c3 deleted them: changed, but not churn.
     assert rows["2024-01-15"]["churn"] == 0
-    assert rows["2024-01-15"]["rework_rate"] == pytest.approx(100 * 3 / 8)
+    assert rows["2024-01-15"]["changed"] == pytest.approx(100 * 3 / 8)
 
 
 def test_release_events_merge_tags_within_ten_minutes(repo):
@@ -124,3 +124,16 @@ def test_removed_lines_that_look_like_headers_and_paths_with_spaces():
         assert (last.added, last.removed, sum(last.origins.values())) == (0, 1, 1)
     finally:
         subprocess.run(["rm", "-rf", d])
+
+
+def test_stored_blame_results_match_and_are_reused(repo, monkeypatch):
+    import git_calculator.calculators.changed_calculator as rc
+    data = tempfile.mkdtemp()
+    first = weekly_metrics(load_changes(repo, data_dir=data))
+    assert os.path.exists(os.path.join(data, "changes.csv")) and os.path.exists(os.path.join(data, "line_origins.csv"))
+    calls = []
+    real = rc.blame_change
+    monkeypatch.setattr(rc, "blame_change", lambda r, s: calls.append(s) or real(r, s))
+    second = weekly_metrics(load_changes(repo, data_dir=data))
+    assert second == first and calls == []          # nothing blamed again, same answers
+    subprocess.run(["rm", "-rf", data])
