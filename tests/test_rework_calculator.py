@@ -1,4 +1,4 @@
-"""Rework rate, fix cascade and lines throughput on a small repository with known answers."""
+"""Rework rate, churn and lines throughput on a small repository with known answers."""
 
 import os
 import subprocess
@@ -76,24 +76,24 @@ def test_lines_and_rework_rate(repo):
     assert jan15["rework_rate"] == pytest.approx(100 * 3 / 8)
 
 
-def test_fix_cascade_is_line_weighted_and_settles(repo):
+def test_churn_is_line_weighted_and_settles(repo):
     rows = {r["week"]: r for r in weekly_metrics(load_changes(repo))}
     # c1's 10 lines: 2 rewritten by c2 and 3 deleted by c3, within 28 days; c2's 2 lines: none.
-    assert rows["2024-01-01"]["fix_cascade"] == pytest.approx(100 * 5 / 12)
+    assert rows["2024-01-01"]["churn"] == pytest.approx(100 * 5 / 12)
     # c4 is the newest change, so its week can't be settled yet.
-    assert rows["2024-03-04"]["fix_cascade"] is None
+    assert rows["2024-03-04"]["churn"] is None
 
 
-def test_fix_cascade_early_reading_counts_only_rewrites_made_so_far(repo):
+def test_churn_early_reading_counts_only_rewrites_made_so_far(repo):
     rows = {r["week"]: r for r in weekly_metrics(load_changes(repo))}
     # As of the end of the first week only c2's 2-line rewrite had happened.
-    assert rows["2024-01-01"]["fix_cascade_now"] == pytest.approx(100 * 2 / 12)
+    assert rows["2024-01-01"]["churn_now"] == pytest.approx(100 * 2 / 12)
 
 
 def test_window_limits_what_counts(repo):
     rows = {r["week"]: r for r in weekly_metrics(load_changes(repo), window_days=7)}
     # With a 7-day window, c3's deletion (15 days after c1) no longer counts.
-    assert rows["2024-01-01"]["fix_cascade"] == pytest.approx(100 * 2 / 12)
+    assert rows["2024-01-01"]["churn"] == pytest.approx(100 * 2 / 12)
 
 
 def test_release_events_merge_tags_within_ten_minutes(repo):

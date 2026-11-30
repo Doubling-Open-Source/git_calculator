@@ -1,5 +1,5 @@
 """
-Rework rate, fix cascade, lines throughput and release events, from git alone.
+Rework rate, churn, lines throughput and release events, from git alone.
 
 Every number is deterministic: the same repository, branch and settings always give the same result.
 Nothing reads commit titles.
@@ -9,7 +9,7 @@ The first commit (usually an initial import) and bots are left out, and so are l
 
 - Rework rate: lines of existing code, however old, that a week's changes replaced or deleted
   (found with git blame on the parent), as a share of all lines they changed (added plus deleted).
-- Fix cascade: share of the lines a week's changes added that later changes replaced or deleted within
+- Churn: share of the lines a week's changes added that later changes replaced or deleted within
   ``window_days``. Line-weighted, so a large change with a few lines touched later scores low. A week is
   settled once all its changes are ``window_days`` old; the early reading looks at the changes of the last
   ``window_days`` as of the week's end, counting only rewrites made by then.
@@ -120,7 +120,7 @@ def week_start(t: datetime) -> datetime:
 
 
 def weekly_metrics(changes: list[Change], releases: list[datetime] = (), window_days: int = 28) -> list[dict]:
-    """One row per week: changes, lines added and deleted, rework rate, fix cascade (settled and early), release events."""
+    """One row per week: changes, lines added and deleted, rework rate, churn (settled and early), release events."""
     by_sha = {c.sha: c for c in changes}
     human = [c for c in changes if not c.bot]
     if not human:
@@ -156,8 +156,8 @@ def weekly_metrics(changes: list[Change], releases: list[datetime] = (), window_
             lines_added=sum(c.added for c in wc),
             lines_deleted=sum(c.removed for c in wc),
             rework_rate=(100 * replaced / changed) if changed else None,
-            fix_cascade=share(settled) if settled and all(c.when + window <= end for c in settled) else None,
-            fix_cascade_now=share(recent, asof),
+            churn=share(settled) if settled and all(c.when + window <= end for c in settled) else None,
+            churn_now=share(recent, asof),
             release_days=len({t.date() for t in rel}),
             release_events=len({int(t.timestamp() // 600) for t in rel}),
         ))
@@ -166,7 +166,7 @@ def weekly_metrics(changes: list[Change], releases: list[datetime] = (), window_
 
 
 def tier_for_share(percent: float | None) -> str | None:
-    """Tier for rework rate and fix cascade: 5% or less Elite (and above), 6-10% High, 11-20% Medium, over 20% Low."""
+    """Tier for rework rate and churn: 5% or less Elite (and above), 6-10% High, 11-20% Medium, over 20% Low."""
     if percent is None:
         return None
     p = round(percent)
