@@ -9,10 +9,9 @@ The first commit (usually an initial import) and bots are left out, and so are l
 
 - Rework rate: lines of existing code, however old, that a week's changes replaced or deleted
   (found with git blame on the parent), as a share of all lines they changed (added plus deleted).
-- Churn: share of the lines a week's changes added that later changes replaced or deleted within
-  ``window_days``. Line-weighted, so a large change with a few lines touched later scores low. A week is
-  settled once all its changes are ``window_days`` old; the early reading looks at the changes of the last
-  ``window_days`` as of the week's end, counting only rewrites made by then.
+- Churn: lines written in the ``window_days`` before that a week's changes replaced or deleted, as a share
+  of all lines they changed. The recent part of rework rate. Backward-looking, so a week's value is final as
+  soon as the week ends and never changes afterwards.
 - Lines throughput: lines added plus lines deleted per week.
 - Release events: release tags per week, with tags made within 10 minutes of each other counted once.
 """
@@ -67,12 +66,16 @@ def blame_change(repo: str, sha: str) -> tuple[int, int, dict[str, int]]:
     added = removed = 0
     ranges: dict[str, list[tuple[int, int]]] = defaultdict(list)
     old = new = None
+    in_header = False  # '---'/'+++' are file headers only between 'diff --git' and the first '@@'
     for line in out.splitlines():
-        if line.startswith("--- "):
+        if line.startswith("diff --git "):
+            in_header = True
+        elif in_header and line.startswith("--- "):
             old = _diff_path(line)
-        elif line.startswith("+++ "):
+        elif in_header and line.startswith("+++ "):
             new = _diff_path(line)
         elif line.startswith("@@"):
+            in_header = False
             m = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
             start, count = int(m[1]), (int(m[2]) if m[2] is not None else 1)
             new_count = int(m[4]) if m[4] is not None else 1
@@ -120,35 +123,23 @@ def week_start(t: datetime) -> datetime:
 
 
 def weekly_metrics(changes: list[Change], releases: list[datetime] = (), window_days: int = 28) -> list[dict]:
-    """One row per week: changes, lines added and deleted, rework rate, churn (settled and early), release events."""
+    """One row per week: changes, lines added and deleted, rework rate, churn, release events."""
     by_sha = {c.sha: c for c in changes}
     human = [c for c in changes if not c.bot]
     if not human:
         return []
     end = max(c.when for c in changes)
     window = timedelta(days=window_days)
-    rewrites: dict[str, list[tuple[datetime, int]]] = defaultdict(list)  # origin -> (when rewritten, lines)
-    for c in changes:
-        for origin, n in c.origins.items():
-            if origin in by_sha:
-                rewrites[origin].append((c.when, n))
 
-    def rewritten(c: Change, asof: datetime | None = None) -> int:
-        n = sum(k for t, k in rewrites[c.sha] if timedelta(0) < t - c.when <= window and (asof is None or t <= asof))
-        return min(n, c.added)
-
-    def share(cs: list[Change], asof: datetime | None = None) -> float | None:
-        added = sum(c.added for c in cs)
-        return 100 * sum(rewritten(c, asof) for c in cs) / added if added else None
+    def recent_lines(c: Change) -> int:
+        """Lines c replaced or deleted that were written in the window before it."""
+        return sum(n for o, n in c.origins.items() if o in by_sha and timedelta(0) < c.when - by_sha[o].when <= window)
 
     rows, w = [], week_start(human[0].when)
     while w <= week_start(end):
         wc = [c for c in human if week_start(c.when) == w]
         changed = sum(c.added + c.removed for c in wc)
         replaced = sum(sum(c.origins.values()) for c in wc)
-        settled = [c for c in wc if c.added + c.removed > 0]
-        asof = w + timedelta(days=7)
-        recent = [c for c in human if c.added > 0 and asof - window <= c.when < asof]
         rel = [t for t in releases if week_start(t) == w]
         rows.append(dict(
             week=w.date().isoformat(),
@@ -156,8 +147,7 @@ def weekly_metrics(changes: list[Change], releases: list[datetime] = (), window_
             lines_added=sum(c.added for c in wc),
             lines_deleted=sum(c.removed for c in wc),
             rework_rate=(100 * replaced / changed) if changed else None,
-            churn=share(settled) if settled and all(c.when + window <= end for c in settled) else None,
-            churn_now=share(recent, asof),
+            churn=(100 * sum(recent_lines(c) for c in wc) / changed) if changed else None,
             release_days=len({t.date() for t in rel}),
             release_events=len({int(t.timestamp() // 600) for t in rel}),
         ))

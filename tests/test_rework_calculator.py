@@ -41,7 +41,7 @@ def repo():
       c3 deletes 3 more of c1's lines (lines 8-10) and adds b.py, 5 lines.
       README.md changes are skipped.
     Week of 2024-03-04:
-      c4 adds c.py, 4 lines, so the January weeks are older than 28 days and settle.
+      c4 adds c.py, 4 lines.
     A release tag on 2024-01-02, two tags within 10 minutes on 2024-01-16.
     """
     d = tempfile.mkdtemp()
@@ -76,24 +76,21 @@ def test_lines_and_rework_rate(repo):
     assert jan15["rework_rate"] == pytest.approx(100 * 3 / 8)
 
 
-def test_churn_is_line_weighted_and_settles(repo):
+def test_churn_counts_rewrites_of_recent_code(repo):
     rows = {r["week"]: r for r in weekly_metrics(load_changes(repo))}
-    # c1's 10 lines: 2 rewritten by c2 and 3 deleted by c3, within 28 days; c2's 2 lines: none.
-    assert rows["2024-01-01"]["churn"] == pytest.approx(100 * 5 / 12)
-    # c4 is the newest change, so its week can't be settled yet.
-    assert rows["2024-03-04"]["churn"] is None
+    # c2 rewrote 2 lines c1 wrote a day earlier: 2 of the 14 lines changed that week.
+    assert rows["2024-01-01"]["churn"] == pytest.approx(100 * 2 / 14)
+    # c3 deleted 3 lines c1 wrote 15 days earlier: 3 of the 8 lines changed that week.
+    assert rows["2024-01-15"]["churn"] == pytest.approx(100 * 3 / 8)
+    # Churn is part of rework rate, never more.
+    assert all(r["churn"] <= r["rework_rate"] for r in rows.values() if r["churn"] is not None)
 
 
-def test_churn_early_reading_counts_only_rewrites_made_so_far(repo):
-    rows = {r["week"]: r for r in weekly_metrics(load_changes(repo))}
-    # As of the end of the first week only c2's 2-line rewrite had happened.
-    assert rows["2024-01-01"]["churn_now"] == pytest.approx(100 * 2 / 12)
-
-
-def test_window_limits_what_counts(repo):
+def test_churn_window_limits_what_counts_as_recent(repo):
     rows = {r["week"]: r for r in weekly_metrics(load_changes(repo), window_days=7)}
-    # With a 7-day window, c3's deletion (15 days after c1) no longer counts.
-    assert rows["2024-01-01"]["churn"] == pytest.approx(100 * 2 / 12)
+    # With a 7-day window, c1's lines were 15 days old when c3 deleted them: rework, but not churn.
+    assert rows["2024-01-15"]["churn"] == 0
+    assert rows["2024-01-15"]["rework_rate"] == pytest.approx(100 * 3 / 8)
 
 
 def test_release_events_merge_tags_within_ten_minutes(repo):
@@ -113,3 +110,17 @@ def test_tiers():
     assert [tier_for_share(v) for v in (0, 5, 6, 10, 11, 20, 21)] == ["Elite", "Elite", "High", "High", "Medium", "Medium", "Low"]
     assert [tier_for_hours(h) for h in (0.5, 2, 30, 200, 1000)] == ["Elite+", "Elite", "High", "Medium", "Low"]
     assert tier_for_share(None) is None
+
+
+def test_removed_lines_that_look_like_headers_and_paths_with_spaces():
+    """A deleted SQL comment ('-- x') shows as '--- x' in a diff; it must not be read as a file header."""
+    d = tempfile.mkdtemp()
+    try:
+        subprocess.run(["git", "init", "-q", "-b", "main", d], check=True)
+        _write(d, "init.txt", ["initial import"]); _commit(d, "2024-01-01T10:00:00Z")
+        _write(d, "q one.sql", ["select 1;", "-- keep in sync", "select 2;"]); _commit(d, "2024-01-02T10:00:00Z")
+        _write(d, "q one.sql", ["select 1;", "select 2;"]); _commit(d, "2024-01-03T10:00:00Z")
+        last = load_changes(d)[-1]
+        assert (last.added, last.removed, sum(last.origins.values())) == (0, 1, 1)
+    finally:
+        subprocess.run(["rm", "-rf", d])
