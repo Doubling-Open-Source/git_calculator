@@ -18,6 +18,8 @@ The first commit (usually an initial import) and bots are left out, and so are l
 
 from __future__ import annotations
 
+import csv
+import os
 import re
 import subprocess
 from collections import Counter, defaultdict
@@ -32,6 +34,7 @@ SKIP = re.compile(
 )
 BOT_SUBJECT = re.compile(r"^(Version Packages|chore\(release|chore\(deps|build\(deps|Bump )", re.I)
 TIERS = ("Agentic", "Elite+", "Elite", "High", "Medium", "Low")
+RULES = "1"  # bump when the skip list or blame rules change, so stored data is recomputed
 
 
 def _git(repo: str, *args: str) -> str:
@@ -96,8 +99,46 @@ def blame_change(repo: str, sha: str) -> tuple[int, int, dict[str, int]]:
     return added, removed, dict(origins)
 
 
-def load_changes(repo: str, branch: str = "main", exclude: tuple[str, ...] = (), workers: int = 8) -> list[Change]:
-    """First-parent changes on the branch after the first commit, oldest first, with their lines and blame origins."""
+def _read_store(data_dir: str) -> dict[str, tuple[int, int, dict[str, int]]]:
+    """Stored blame results: sha -> (lines added, lines removed, origins). Empty when missing or made by other rules."""
+    changes_csv, origins_csv = os.path.join(data_dir, "changes.csv"), os.path.join(data_dir, "line_origins.csv")
+    if not (os.path.exists(changes_csv) and os.path.exists(origins_csv)):
+        return {}
+    store: dict[str, tuple[int, int, dict[str, int]]] = {}
+    with open(changes_csv, newline="") as f:
+        for row in csv.DictReader(f):
+            if row.get("rules") != RULES:
+                return {}
+            store[row["commit"]] = (int(row["lines_added"]), int(row["lines_deleted"]), {})
+    with open(origins_csv, newline="") as f:
+        for row in csv.DictReader(f):
+            if row["commit"] in store:
+                store[row["commit"]][2][row["origin"]] = int(row["lines"])
+    return store
+
+
+def _write_store(data_dir: str, changes: list[Change]) -> None:
+    os.makedirs(data_dir, exist_ok=True)
+    with open(os.path.join(data_dir, "changes.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["commit", "time", "bot", "lines_added", "lines_deleted", "rules"])
+        for c in changes:
+            w.writerow([c.sha, c.when.strftime("%Y-%m-%dT%H:%M:%SZ"), int(c.bot), c.added, c.removed, RULES])
+    with open(os.path.join(data_dir, "line_origins.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["commit", "origin", "lines"])
+        for c in changes:
+            for origin, n in sorted(c.origins.items()):
+                w.writerow([c.sha, origin, n])
+
+
+def load_changes(repo: str, branch: str = "main", exclude: tuple[str, ...] = (), workers: int = 8,
+                 data_dir: str | None = None) -> list[Change]:
+    """First-parent changes on the branch after the first commit, oldest first, with their lines and blame origins.
+
+    With ``data_dir``, blame results are kept in ``changes.csv`` and ``line_origins.csv`` there: past commits never
+    change, so each run blames only commits it hasn't stored yet. No names are stored, only a bot flag.
+    """
     log = _git(repo, "log", "--first-parent", "--reverse", "--format=%H\x1f%ct\x1f%an\x1f%ae\x1f%s", branch)
     changes = []
     for row in log.splitlines()[1:]:  # the first commit is usually an initial import, not team work
@@ -106,9 +147,15 @@ def load_changes(repo: str, branch: str = "main", exclude: tuple[str, ...] = (),
             continue
         bot = "bot" in an.lower() or "bot" in ae.lower() or bool(BOT_SUBJECT.search(subject))
         changes.append(Change(sha, datetime.fromtimestamp(int(ct), timezone.utc), bot))
+    store = _read_store(data_dir) if data_dir else {}
+    todo = [c for c in changes if c.sha not in store]
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for c, (a, r, o) in zip(changes, pool.map(lambda c: blame_change(repo, c.sha), changes)):
-            c.added, c.removed, c.origins = a, r, o
+        for c, result in zip(todo, pool.map(lambda c: blame_change(repo, c.sha), todo)):
+            store[c.sha] = result
+    for c in changes:
+        c.added, c.removed, c.origins = store[c.sha]
+    if data_dir:
+        _write_store(data_dir, changes)
     return changes
 
 

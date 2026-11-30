@@ -124,3 +124,16 @@ def test_removed_lines_that_look_like_headers_and_paths_with_spaces():
         assert (last.added, last.removed, sum(last.origins.values())) == (0, 1, 1)
     finally:
         subprocess.run(["rm", "-rf", d])
+
+
+def test_stored_blame_results_match_and_are_reused(repo, monkeypatch):
+    import git_calculator.calculators.rework_calculator as rc
+    data = tempfile.mkdtemp()
+    first = weekly_metrics(load_changes(repo, data_dir=data))
+    assert os.path.exists(os.path.join(data, "changes.csv")) and os.path.exists(os.path.join(data, "line_origins.csv"))
+    calls = []
+    real = rc.blame_change
+    monkeypatch.setattr(rc, "blame_change", lambda r, s: calls.append(s) or real(r, s))
+    second = weekly_metrics(load_changes(repo, data_dir=data))
+    assert second == first and calls == []          # nothing blamed again, same answers
+    subprocess.run(["rm", "-rf", data])
