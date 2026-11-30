@@ -100,6 +100,7 @@ git-calculator/
 │   │   ├── cycle_time_calculator_by_branches.py  # Cycle time stats by branch
 │   │   ├── cycle_time_calculator_by_commits.py  # Cycle time stats by commit
 │   │   ├── change_failure_calculator.py         # Change failure rate stats
+│   │   ├── rework_calculator.py                 # Rework rate, fix cascade, lines throughput (no commit titles)
 │   │   ├── commit_analyzer.py                   # Commit trends by author
 │   │   └── chart_generator.py                   # Chart generation utilities
 │   ├── util/
