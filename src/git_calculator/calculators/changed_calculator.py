@@ -1,5 +1,5 @@
 """
-Rework rate, churn, lines throughput and release events, from git alone.
+Changed, churn, lines throughput and release events, from git alone.
 
 Every number is deterministic: the same repository, branch and settings always give the same result.
 Nothing reads commit titles.
@@ -7,10 +7,12 @@ Nothing reads commit titles.
 Unit of change: each first-parent commit on the branch (a merged pull request or a direct commit).
 The first commit (usually an initial import) and bots are left out, and so are lockfiles, package manifests, generated files, snapshots, docs and images.
 
-- Rework rate: lines of existing code, however old, that a week's changes replaced or deleted
-  (found with git blame on the parent), as a share of all lines they changed (added plus deleted).
+- Changed: lines of existing code, however old, that a week's changes edited or deleted
+  (found with git blame on the parent), as a share of all lines they touched (added plus deleted).
+  Deleting code counts; new code doesn't. An edited line counts once out of two (old version deleted,
+  new version added), so a week of nothing but edits comes to about 50%.
 - Churn: lines written in the ``window_days`` before that a week's changes replaced or deleted, as a share
-  of all lines they changed. The recent part of rework rate. Backward-looking, so a week's value is final as
+  of all lines they changed. The recent part of Changed. Backward-looking, so a week's value is final as
   soon as the week ends and never changes afterwards.
 - Lines throughput: lines added plus lines deleted per week.
 - Release events: release tags per week, with tags made within 10 minutes of each other counted once.
@@ -170,7 +172,7 @@ def week_start(t: datetime) -> datetime:
 
 
 def weekly_metrics(changes: list[Change], releases: list[datetime] = (), window_days: int = 28) -> list[dict]:
-    """One row per week: changes, lines added and deleted, rework rate, churn, release events."""
+    """One row per week: changes, lines added and deleted, changed, churn, release events."""
     by_sha = {c.sha: c for c in changes}
     human = [c for c in changes if not c.bot]
     if not human:
@@ -193,7 +195,7 @@ def weekly_metrics(changes: list[Change], releases: list[datetime] = (), window_
             changes=len(wc),
             lines_added=sum(c.added for c in wc),
             lines_deleted=sum(c.removed for c in wc),
-            rework_rate=(100 * replaced / changed) if changed else None,
+            changed=(100 * replaced / changed) if changed else None,
             churn=(100 * sum(recent_lines(c) for c in wc) / changed) if changed else None,
             release_days=len({t.date() for t in rel}),
             release_events=len({int(t.timestamp() // 600) for t in rel}),
@@ -203,7 +205,7 @@ def weekly_metrics(changes: list[Change], releases: list[datetime] = (), window_
 
 
 def tier_for_share(percent: float | None) -> str | None:
-    """Tier for rework rate and churn: 5% or less Elite (and above), 6-10% High, 11-20% Medium, over 20% Low."""
+    """Tier for changed and churn: 5% or less Elite (and above), 6-10% High, 11-20% Medium, over 20% Low."""
     if percent is None:
         return None
     p = round(percent)
