@@ -196,7 +196,7 @@ def _render_cycle_time_chart(df, output_file, output_path):
         df["Month"],
         df["p75"],
         "o-",
-        label="P75 Cycle Time",
+        label="P75 Time Between Commits",
         linewidth=2,
         color="#4B8BBE",  # Muted blue
         markersize=6,
@@ -234,9 +234,9 @@ def _render_cycle_time_chart(df, output_file, output_path):
     )
 
     # Customize the plot
-    plt.title("Cycle Time Trend (P75)", pad=20)
+    plt.title("Time Between Commits Trend (P75)", pad=20)
     plt.xlabel("Month")
-    plt.ylabel("Cycle Time (days)")
+    plt.ylabel("Time Between Commits (days)")
     plt.legend()
 
     # Set y-axis ticks to increments of 5 days, starting from 0

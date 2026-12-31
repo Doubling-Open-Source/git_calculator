@@ -1,3 +1,10 @@
+"""
+Time between commits: the gap between one person's consecutive commits, from git alone.
+
+It shows how often people commit, not how long a change takes. For cycle time (first commit to merge), see
+``cycle_time_by_pull_requests``. Names in code, files and tables still say "cycle time", so existing users don't break.
+"""
+
 from datetime import datetime
 from io import StringIO
 from git_calculator.git_ir import git_log, format_git_logs_as_string
@@ -125,7 +132,7 @@ def commit_statistics_to_string(commit_stats):
 
     buf = StringIO()
     print(
-        "INTERVAL START, SUM, AVERAGE, p75 CYCLE TIME (minutes), std CYCLE TIME",
+        "INTERVAL START, SUM, AVERAGE, p75 TIME BETWEEN COMMITS (minutes), std TIME BETWEEN COMMITS",
         file=buf,
     )
     for s in commit_stats:
@@ -205,7 +212,7 @@ def cycle_time_between_commits_by_author(bucket_size=1000):
 
     # Calculate p75 and std deviation
     buf = StringIO()
-    print("INTERVAL START, SUM, AVERAGE, p75 CYCLE TIME (minutes), std CYCLE TIME", file=buf)
+    print("INTERVAL START, SUM, AVERAGE, p75 TIME BETWEEN COMMITS (minutes), std TIME BETWEEN COMMITS", file=buf)
 
     for sublist in all_time_deltas_with_date_sublist:
         if len(sublist) >= 2:

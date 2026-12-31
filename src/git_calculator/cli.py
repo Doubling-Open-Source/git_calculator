@@ -10,7 +10,8 @@ import json
 import logging
 import os
 import sys
-from typing import List
+from datetime import datetime, timezone
+from typing import List, Optional
 
 from git_calculator.multi_repo_manager import MultiRepoManager
 from git_calculator.calculators.multi_repo_calculator import MultiRepoCalculator
@@ -25,6 +26,9 @@ from git_calculator.calculators import (
     cycle_time_by_commits_calculator as cycle_calc,
     change_failure_calculator as cfc,
     commit_analyzer as ca,
+    cycle_time_by_pull_requests as pr_cycle,
+    changed_calculator as changed_calc,
+    pr_inventory_calculator as pr_inventory,
 )
 
 # Configure logging
@@ -105,6 +109,123 @@ def analyze_single_repo(
         return False
     finally:
         os.chdir(original_cwd)
+
+
+def _repo_output(repo_path: str, output_dir: str) -> str:
+    """The repository's own folder in the output directory, so stored data of two repositories never mixes."""
+    return os.path.join(output_dir, os.path.basename(os.path.abspath(repo_path)))
+
+
+def _parse_since(since: Optional[str]) -> Optional[datetime]:
+    return datetime.fromisoformat(since).replace(tzinfo=timezone.utc) if since else None
+
+
+def analyze_cycle_time(
+    repo_path: str, output_dir: str = "metrics", since: Optional[str] = None
+) -> bool:
+    """
+    Cycle time per week, from first commit to merge, read from GitHub pull requests.
+
+    Args:
+        repo_path: Path to the repository's clone
+        output_dir: Holds a folder per repository, with cycle_time_by_week.csv and the stored GitHub data
+        since: Only count changes merged on or after this date (YYYY-MM-DD, UTC)
+
+    Returns:
+        bool: True if successful, False otherwise
+    """
+    try:
+        data_dir = _repo_output(repo_path, output_dir)
+        rows = pr_cycle.by_week(
+            pr_cycle.fetch_cycle_times(
+                repo_path, since=_parse_since(since), data_dir=data_dir
+            )
+        )
+        path = os.path.join(data_dir, "cycle_time_by_week.csv")
+        pr_cycle.write_weeks(rows, path)
+        print("Cycle time, first commit to merge (hours)")
+        print(f"{'week':<12}{'changes':>8}{'p50':>9}{'p75':>9}{'single-commit':>15}")
+        for r in rows:
+            print(
+                f"{r['week']:<12}{r['changes']:>8}{r['p50_hours']:>9}{r['p75_hours']:>9}{r['single_commit_changes']:>15}"
+            )
+        logger.info(f"Results saved to {path}")
+        return True
+    except Exception as e:
+        logger.error(f"Failed to measure cycle time: {e}")
+        return False
+
+
+def analyze_weekly(
+    repo_path: str,
+    output_dir: str = "metrics",
+    since: Optional[str] = None,
+    branch: Optional[str] = None,
+) -> bool:
+    """
+    Inventory waiting to reach main, Changed and Churn, one row per week.
+
+    Args:
+        repo_path: Path to the repository's clone
+        output_dir: Holds a folder per repository, with weekly.csv and the stored git and GitHub data
+        since: Start with the week of this date (YYYY-MM-DD, UTC); the default is the whole history
+        branch: Branch that work is merged into (default: the repository's default branch on GitHub)
+
+    Returns:
+        bool: True if successful, False otherwise
+    """
+    try:
+        data_dir = _repo_output(repo_path, output_dir)
+        start = changed_calc.week_start(_parse_since(since)) if since else None
+        branch = branch or pr_inventory._default_branch(repo_path) or "main"
+        prs = pr_inventory.fetch_pull_requests(
+            repo_path, base=branch, data_dir=data_dir
+        )
+        changes = changed_calc.load_changes(
+            repo_path,
+            branch=changed_calc.fetched_ref(repo_path, branch),
+            data_dir=data_dir,
+            since=start,
+        )
+        lines = {r["week"]: r for r in changed_calc.weekly_metrics(changes)}
+        now = datetime.now(timezone.utc)
+        first = start or changed_calc.week_start(
+            min([c.when for c in changes] + [p.opened for p in prs], default=now)
+        )
+        peaks = pr_inventory.weekly_peaks(
+            pr_inventory.daily_inventory(prs, first, now)
+        )
+
+        def percent(week: str, metric: str) -> str:
+            value = lines.get(week, {}).get(metric)
+            return "" if value is None else f"{value:.1f}"
+
+        rows = [
+            {
+                "week": week,
+                "inventory_peak_lines": peak,
+                "changed_percent": percent(week, "changed"),
+                "churn_percent": percent(week, "churn"),
+            }
+            for week, peak in peaks.items()
+        ]
+        path = os.path.join(data_dir, "weekly.csv")
+        pr_cycle.write_weeks(
+            rows,
+            path,
+            ["week", "inventory_peak_lines", "changed_percent", "churn_percent"],
+        )
+        print(f"Inventory: most lines waiting to reach {branch} on any day of the week")
+        print(f"{'week':<12}{'inventory':>12}{'changed %':>11}{'churn %':>9}")
+        for r in rows:
+            print(
+                f"{r['week']:<12}{r['inventory_peak_lines']:>12,}{r['changed_percent'] or '-':>11}{r['churn_percent'] or '-':>9}"
+            )
+        logger.info(f"Results saved to {path}")
+        return True
+    except Exception as e:
+        logger.error(f"Failed to measure inventory, Changed and Churn: {e}")
+        return False
 
 
 def analyze_multiple_repos(
@@ -273,6 +394,12 @@ Examples:
   # Single repo with SQL backend (compare charts: <repo>_cycle_time_chart.png vs <repo>_sql_cycle_time_chart.png)
   git-calculator single /path/to/repo --output my_analysis --backend sql
 
+  # Cycle time per week, from first commit to merge (needs the GitHub CLI)
+  git-calculator cycle-time /path/to/repo --since 2026-01-01
+
+  # Inventory waiting to reach main, Changed and Churn per week (needs the GitHub CLI)
+  git-calculator weekly /path/to/repo --since 2026-01-01
+
   # Analyze multiple repositories from config file
   git-calculator multi --config repo_config.json
 
@@ -297,13 +424,42 @@ Examples:
         "-b",
         choices=["python", "sql"],
         default="python",
-        help="Cycle-time backend: python (default) or sql; use sql to compare visual results",
+        help="Time-between-commits backend: python (default) or sql; use sql to compare visual results",
     )
     single_parser.add_argument(
         "--work-style",
         choices=["all-branches", "squash"],
         default="all-branches",
         help="all-branches: every ref (default). squash: default branch only; change-failure uses the summary",
+    )
+
+    # Cycle time from pull requests
+    cycle_parser = subparsers.add_parser(
+        "cycle-time",
+        help="Cycle time per week, first commit to merge (needs the GitHub CLI)",
+    )
+    cycle_parser.add_argument("repo_path", help="Path to the repository's clone")
+    cycle_parser.add_argument(
+        "--output", "-o", default="metrics", help="Output directory (default: metrics)"
+    )
+    cycle_parser.add_argument(
+        "--since", help="Only changes merged on or after this date (YYYY-MM-DD, UTC)"
+    )
+
+    # Inventory, Changed and Churn
+    weekly_parser = subparsers.add_parser(
+        "weekly",
+        help="Inventory waiting to reach main, Changed and Churn per week (needs the GitHub CLI)",
+    )
+    weekly_parser.add_argument("repo_path", help="Path to the repository's clone")
+    weekly_parser.add_argument(
+        "--output", "-o", default="metrics", help="Output directory (default: metrics)"
+    )
+    weekly_parser.add_argument(
+        "--since", help="Start with the week of this date (YYYY-MM-DD, UTC)"
+    )
+    weekly_parser.add_argument(
+        "--branch", help="Branch work is merged into (default: GitHub's default branch)"
     )
 
     # Multiple repository analysis
@@ -358,6 +514,14 @@ Examples:
         success = analyze_single_repo(
             args.repo_path, args.output, args.backend, args.work_style
         )
+        sys.exit(0 if success else 1)
+
+    elif args.command == "cycle-time":
+        success = analyze_cycle_time(args.repo_path, args.output, args.since)
+        sys.exit(0 if success else 1)
+
+    elif args.command == "weekly":
+        success = analyze_weekly(args.repo_path, args.output, args.since, args.branch)
         sys.exit(0 if success else 1)
 
     elif args.command == "multi":

@@ -21,6 +21,8 @@ import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from git_calculator.calculators.changed_calculator import week_start
+
 FIELDS = "number,isDraft,additions,deletions,createdAt,mergedAt,closedAt,updatedAt,author,baseRefName"
 CSV_COLUMNS = ["number", "opened", "merged", "closed", "updated", "lines_added", "lines_deleted", "draft", "bot", "base"]
 
@@ -33,6 +35,7 @@ class PullRequest:
     lines: int
     draft: bool
     bot: bool
+    merged: datetime | None = None  # None while open, or closed without merging
 
 
 def _when(s: str | None) -> datetime | None:
@@ -44,15 +47,20 @@ def parse_pull_requests(items: list[dict], base: str | None = None) -> list[Pull
     return _from_rows([_to_row(it) for it in items], base)
 
 
+def run_gh(args: list[str], repo: str) -> str:
+    """Output of a read-only GitHub CLI command, run inside the repository's clone."""
+    for attempt in range(3):  # GitHub occasionally fails a large read; try again
+        run = subprocess.run(args, cwd=repo, capture_output=True, text=True)
+        if run.returncode == 0:
+            return run.stdout
+    raise RuntimeError(f"{' '.join(args[:3])} failed: {run.stderr.strip()}")
+
+
 def _gh_list(repo: str, search: str | None, limit: int) -> list[dict]:
     args = ["gh", "pr", "list", "--state", "all", "--limit", str(limit), "--json", FIELDS]
     if search:
         args += ["--search", search]
-    for attempt in range(3):  # GitHub occasionally fails a large read; try again
-        run = subprocess.run(args, cwd=repo, capture_output=True, text=True)
-        if run.returncode == 0:
-            return json.loads(run.stdout)
-    raise RuntimeError(f"gh pr list failed: {run.stderr.strip()}")
+    return json.loads(run_gh(args, repo))
 
 
 def _default_branch(repo: str) -> str | None:
@@ -74,7 +82,8 @@ def _to_row(it: dict) -> dict:
 
 def _from_rows(rows: list[dict], base: str | None) -> list[PullRequest]:
     return [PullRequest(number=int(r["number"]), opened=_when(r["opened"]), ended=_when(r["merged"] or None) or _when(r["closed"] or None),
-                        lines=int(r["lines_added"]) + int(r["lines_deleted"]), draft=r["draft"] in (1, "1"), bot=r["bot"] in (1, "1"))
+                        lines=int(r["lines_added"]) + int(r["lines_deleted"]), draft=r["draft"] in (1, "1"), bot=r["bot"] in (1, "1"),
+                        merged=_when(r["merged"] or None))
             for r in rows if not base or r["base"] == base]
 
 
@@ -125,3 +134,12 @@ def daily_inventory(prs: list[PullRequest], start: datetime, end: datetime) -> l
     if not readings or readings[-1][0] < end:
         readings.append((end, open_lines(prs, end)))
     return readings
+
+
+def weekly_peaks(readings: list[tuple[datetime, int]]) -> dict[str, int]:
+    """Highest reading of each week (its Monday, UTC)."""
+    peaks: dict[str, int] = {}
+    for at, lines in readings:
+        week = week_start(at).date().isoformat()
+        peaks[week] = max(lines, peaks.get(week, 0))
+    return peaks

@@ -1,5 +1,6 @@
 """Changed, churn and lines throughput on a small repository with known answers."""
 
+import csv
 import os
 import subprocess
 import tempfile
@@ -7,6 +8,9 @@ from datetime import datetime, timezone
 
 import pytest
 
+import git_calculator.calculators.changed_calculator as chg
+import git_calculator.calculators.pr_inventory_calculator as pc
+from git_calculator import cli
 from git_calculator.calculators.changed_calculator import (
     load_changes,
     release_times,
@@ -137,3 +141,72 @@ def test_stored_blame_results_match_and_are_reused(repo, monkeypatch):
     second = weekly_metrics(load_changes(repo, data_dir=data))
     assert second == first and calls == []          # nothing blamed again, same answers
     subprocess.run(["rm", "-rf", data])
+
+
+def test_since_traces_only_later_changes_with_the_same_results(repo, monkeypatch):
+    full = {r["week"]: r for r in weekly_metrics(load_changes(repo))}
+    traced, real = [], chg.blame_change
+    monkeypatch.setattr(chg, "blame_change", lambda r, s: traced.append(s) or real(r, s))
+    late = {r["week"]: r for r in weekly_metrics(load_changes(repo, since=datetime(2024, 1, 15, tzinfo=timezone.utc)))}
+    assert len(traced) == 2
+    # Churn still sees that the lines c3 deleted were written 15 days earlier, before `since`.
+    assert late["2024-01-15"] == full["2024-01-15"]
+    assert late["2024-03-04"] == full["2024-03-04"]
+
+
+def test_a_recent_first_run_does_not_store_empty_older_changes(repo, tmp_path):
+    load_changes(repo, since=datetime(2024, 1, 15, tzinfo=timezone.utc), data_dir=str(tmp_path))
+    assert load_changes(repo, data_dir=str(tmp_path)) == load_changes(repo)
+
+
+def _pr(number, opened, merged, lines):
+    return {"number": number, "isDraft": False, "additions": lines, "deletions": 0, "createdAt": opened, "mergedAt": merged,
+            "closedAt": merged, "updatedAt": merged, "author": {"login": "dev"}, "baseRefName": "main"}
+
+
+def _run_weekly(monkeypatch, repo, output, *args):
+    monkeypatch.setattr("sys.argv", ["git-calculator", "weekly", repo, "--output", str(output), *args])
+    with pytest.raises(SystemExit) as done:
+        cli.main()
+    assert done.value.code == 0
+    with open(output / os.path.basename(repo) / "weekly.csv", newline="") as f:
+        return {r["week"]: r for r in csv.DictReader(f)}
+
+
+def test_weekly_command_shows_inventory_changed_and_churn(repo, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(pc, "_default_branch", lambda r: "main")
+    monkeypatch.setattr(pc, "_gh_list", lambda r, search, limit: [
+        _pr(1, "2024-01-02T09:00:00Z", "2024-01-04T09:00:00Z", 100),
+        _pr(2, "2024-01-03T09:00:00Z", "2024-01-09T09:00:00Z", 30),
+    ])
+    rows = _run_weekly(monkeypatch, repo, tmp_path)
+    # Both pull requests were open at noon on 3 January; only the second at the start of the next week.
+    assert rows["2024-01-01"] == {"week": "2024-01-01", "inventory_peak_lines": "130", "changed_percent": "14.3", "churn_percent": "14.3"}
+    # A week without changes still shows its inventory, with no percentages.
+    assert rows["2024-01-08"] == {"week": "2024-01-08", "inventory_peak_lines": "30", "changed_percent": "", "churn_percent": ""}
+    assert rows["2024-01-15"]["changed_percent"] == "37.5"
+    assert "2024-01-15" in capsys.readouterr().out
+    since = _run_weekly(monkeypatch, repo, tmp_path, "--since", "2024-01-17")  # a Wednesday: the whole week is shown
+    assert min(since) == "2024-01-15"
+    assert since["2024-01-15"] == rows["2024-01-15"]
+
+
+def test_weekly_command_reads_the_fetched_branch_not_a_stale_local_one(repo, monkeypatch, tmp_path):
+    clone = str(tmp_path / "clone")
+    subprocess.run(["git", "clone", "-q", repo, clone], check=True)
+    subprocess.run(["git", "-C", clone, "reset", "-q", "--hard", "HEAD~1"], check=True)  # main without c4
+    monkeypatch.setattr(pc, "_default_branch", lambda r: "main")
+    monkeypatch.setattr(pc, "_gh_list", lambda r, search, limit: [])
+    assert _run_weekly(monkeypatch, clone, tmp_path)["2024-03-04"]["changed_percent"] == "0.0"
+
+
+def test_weekly_command_fails_when_github_cannot_be_read(repo, monkeypatch, tmp_path):
+    def fail(r, search, limit):
+        raise RuntimeError("no access")
+
+    monkeypatch.setattr(pc, "_default_branch", lambda r: "main")
+    monkeypatch.setattr(pc, "_gh_list", fail)
+    monkeypatch.setattr("sys.argv", ["git-calculator", "weekly", repo, "--output", str(tmp_path)])
+    with pytest.raises(SystemExit) as done:
+        cli.main()
+    assert done.value.code == 1
