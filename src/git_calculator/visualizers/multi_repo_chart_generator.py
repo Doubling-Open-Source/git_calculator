@@ -144,10 +144,10 @@ class MultiRepoChartGenerator:
             color_idx += 1
 
         plt.title(
-            "Cycle Time Comparison Across Repositories (P75)", pad=20, fontsize=14
+            "Time Between Commits Across Repositories (P75)", pad=20, fontsize=14
         )
         plt.xlabel("Month", fontsize=12)
-        plt.ylabel("Cycle Time (days)", fontsize=12)
+        plt.ylabel("Time Between Commits (days)", fontsize=12)
         plt.legend(bbox_to_anchor=(1.05, 1), loc="upper left")
         plt.grid(True, alpha=0.3)
 
@@ -475,8 +475,8 @@ class MultiRepoChartGenerator:
         bars3 = ax3.bar(
             repo_names, avg_cycle_times, color=self.colors[: len(repo_names)]
         )
-        ax3.set_title("Average Cycle Time by Repository", fontsize=12)
-        ax3.set_ylabel("Cycle Time (days)")
+        ax3.set_title("Average Time Between Commits by Repository", fontsize=12)
+        ax3.set_ylabel("Time Between Commits (days)")
         ax3.tick_params(axis="x", rotation=45)
 
         # Add value labels on bars

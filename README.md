@@ -49,7 +49,7 @@ from git_calculator.calculators import commit_analyzer as ca
 # Get the data
 logs = gir.git_log()
 
-# Calculate cycle time
+# Calculate time between commits
 tds = commit_calc.calculate_time_deltas(logs)
 cycle_time_data = commit_calc.commit_statistics_normalized_by_month(tds)
 
@@ -69,9 +69,9 @@ cg.generate_charts(cycle_time_data=cycle_time_data,
 4. Check your results:
    - A new `metrics` directory will be created in your repository
    - You'll find several files with your repository name as prefix:
-     - `metrics/{repo_name}_cycle_time_data.csv` - Raw cycle time data
+     - `metrics/{repo_name}_cycle_time_data.csv` - Raw time-between-commits data
      - `metrics/{repo_name}_change_failure_data.csv` - Raw change failure rate data
-     - `metrics/{repo_name}_cycle_time_chart.png` - Cycle time chart
+     - `metrics/{repo_name}_cycle_time_chart.png` - Time-between-commits chart
      - `metrics/{repo_name}_change_failure_rate_chart.png` - Change failure rate chart
      - `metrics/commit_trends.png` - Commit trends by author
      - `metrics/commit_{author}_commits.csv` - Individual author commit data
@@ -89,6 +89,33 @@ cg.generate_charts(cycle_time_data=cycle_time_data,
                   failure_rate_data=failure_rate_data)
 ```
 
+# Cycle Time
+
+Cycle time is the hours from a change's first commit to its merge, per week (median and P75). It reads pull requests with the [GitHub CLI](https://cli.github.com), so it works with squash and rebase merges:
+
+```
+git-calculator cycle-time /path/to/repo --since 2026-01-01 --output metrics
+```
+
+It saves `cycle_time_by_week.csv` in a folder named after the repository, for example `metrics/repo/`. Changes pushed without a pull request aren't counted.
+
+The charts and CSV files from `single` and `multi` show a different measure, time between commits: the gap between one person's consecutive commits, from git alone. Their file names still say `cycle_time`.
+
+# Inventory, Changed and Churn
+
+One command shows three measures per week. It needs the [GitHub CLI](https://cli.github.com), signed in:
+
+```
+git -C /path/to/repo fetch
+git-calculator weekly /path/to/repo --since 2026-01-01 --output metrics
+```
+
+- **Inventory:** the most lines waiting to reach the main branch on any day of the week, in pull requests that were open that day. GitHub only reports a pull request's current or final size, so past days use that size.
+- **Changed:** the share of the week's lines that edited or deleted existing code.
+- **Churn:** the share that edited or deleted code written in the 28 days before.
+
+It saves `weekly.csv` in the same folder as cycle time. It reads the branch as last fetched from GitHub, so fetch first. The first run traces every change since the start date, which can take several minutes on a large repository; later runs only trace new ones.
+
 # Project Outline
 
 ```
@@ -97,8 +124,9 @@ git-calculator/
 ├── src/
 |   ├── git_ir.py        # In memory representation of Git metadata
 │   ├── calculators/
-│   │   ├── cycle_time_calculator_by_branches.py  # Cycle time stats by branch
-│   │   ├── cycle_time_calculator_by_commits.py  # Cycle time stats by commit
+│   │   ├── cycle_time_calculator_by_branches.py  # Branch start to merge (needs merge commits)
+│   │   ├── cycle_time_by_pull_requests.py       # Cycle time: first commit to merge (needs gh)
+│   │   ├── cycle_time_calculator_by_commits.py  # Time between commits, by author
 │   │   ├── change_failure_calculator.py         # Change failure rate stats
 │   │   ├── changed_calculator.py                # Changed, churn, lines throughput (no commit titles)
 │   │   ├── pr_inventory_calculator.py           # Inventory waiting to reach main: lines in open PRs (needs gh)
@@ -242,7 +270,7 @@ from git_calculator.visualizers import chart_generator as cg
 # Get the data
 logs = gir.git_log()
 
-# Calculate cycle time
+# Calculate time between commits
 tds = commit_calc.calculate_time_deltas(logs)
 cycle_time_data = commit_calc.commit_statistics_normalized_by_month(tds)
 
@@ -267,9 +295,9 @@ cg.generate_charts(cycle_time_data=cycle_time_data,
 ```
 
 This will create a `metrics` directory in your repository and save four files with the repository name as prefix (e.g., `tensorflow_cycle_time_data.csv`):
-1. `metrics/{repo_name}_cycle_time_data.csv` - Raw cycle time data
+1. `metrics/{repo_name}_cycle_time_data.csv` - Raw time-between-commits data
 2. `metrics/{repo_name}_change_failure_data.csv` - Raw change failure rate data
-3. `metrics/{repo_name}_cycle_time_chart.png` - Cycle time chart
+3. `metrics/{repo_name}_cycle_time_chart.png` - Time-between-commits chart
 4. `metrics/{repo_name}_change_failure_rate_chart.png` - Change failure rate chart
 
 The repository name is automatically detected from:
@@ -432,7 +460,7 @@ multi_repo_analysis/
 
 ### Individual Repository Metrics
 Each repository gets its own JSON file with detailed metrics:
-- Cycle time data (monthly)
+- Time between commits (monthly)
 - Change failure rate data (monthly)
 - Active developers data (monthly)
 - Throughput data (monthly)
@@ -441,13 +469,13 @@ Each repository gets its own JSON file with detailed metrics:
 - Date range of analysis
 
 ### Aggregated Metrics
-- **aggregated_cycle_time.csv**: Average cycle time across all repositories
+- **aggregated_cycle_time.csv**: Average time between commits across all repositories
 - **aggregated_failure_rate.csv**: Average change failure rate across all repositories
 - **aggregated_active_developers.csv**: Total unique active developers across all repositories
 - **aggregated_throughput.csv**: Total commits across all repositories
 
 ### Comparison Charts
-- **cycle_time_comparison.png**: Line chart comparing cycle time trends across repositories
+- **cycle_time_comparison.png**: Line chart comparing time between commits across repositories
 - **failure_rate_comparison.png**: Line chart comparing change failure rates across repositories
 - **active_developers_comparison.png**: Line chart comparing active developer counts across repositories
 - **throughput_comparison.png**: Line chart comparing commit throughput across repositories

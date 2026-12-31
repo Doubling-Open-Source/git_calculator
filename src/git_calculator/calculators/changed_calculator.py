@@ -134,12 +134,22 @@ def _write_store(data_dir: str, changes: list[Change]) -> None:
                 w.writerow([c.sha, origin, n])
 
 
+def fetched_ref(repo: str, branch: str) -> str:
+    """The branch as last fetched from GitHub (``origin/<branch>``) when there is one: a local branch may be behind."""
+    ref = f"origin/{branch}"
+    found = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/{ref}"], capture_output=True)
+    return ref if found.returncode == 0 else branch
+
+
 def load_changes(repo: str, branch: str = "main", exclude: tuple[str, ...] = (), workers: int = 8,
-                 data_dir: str | None = None) -> list[Change]:
+                 data_dir: str | None = None, since: datetime | None = None) -> list[Change]:
     """First-parent changes on the branch after the first commit, oldest first, with their lines and blame origins.
 
     With ``data_dir``, blame results are kept in ``changes.csv`` and ``line_origins.csv`` there: past commits never
     change, so each run blames only commits it hasn't stored yet. No names are stored, only a bot flag.
+
+    With ``since``, only changes from then on are blamed, which is much faster. Older ones are still listed, because
+    churn needs to know when they were made, but their line counts may be 0: use only weeks from ``since`` on.
     """
     log = _git(repo, "log", "--first-parent", "--reverse", "--format=%H\x1f%ct\x1f%an\x1f%ae\x1f%s", branch)
     changes = []
@@ -150,14 +160,14 @@ def load_changes(repo: str, branch: str = "main", exclude: tuple[str, ...] = (),
         bot = "bot" in an.lower() or "bot" in ae.lower() or bool(BOT_SUBJECT.search(subject))
         changes.append(Change(sha, datetime.fromtimestamp(int(ct), timezone.utc), bot))
     store = _read_store(data_dir) if data_dir else {}
-    todo = [c for c in changes if c.sha not in store]
+    todo = [c for c in changes if c.sha not in store and (since is None or c.when >= since)]
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for c, result in zip(todo, pool.map(lambda c: blame_change(repo, c.sha), todo)):
             store[c.sha] = result
     for c in changes:
-        c.added, c.removed, c.origins = store[c.sha]
+        c.added, c.removed, c.origins = store.get(c.sha, (0, 0, {}))
     if data_dir:
-        _write_store(data_dir, changes)
+        _write_store(data_dir, [c for c in changes if c.sha in store])
     return changes
 
 
